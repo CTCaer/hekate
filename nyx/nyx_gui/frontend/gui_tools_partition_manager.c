@@ -1596,6 +1596,71 @@ static int _backup_and_restore_files(bool backup, lv_obj_t **labels)
 	return res;
 }
 
+/*
+ * Physically erase the whole SD card (CMD38) as part of SD partitioning.
+ *
+ * !WARNING: DESTRUCTIVE! This wipes every sector of the SD card.
+ *
+ * It must only be called from the SD partitioning process, at a point where the
+ * whole card is going to be rewritten anyway:
+ *  - The user has already confirmed that the SD card will be partitioned, which
+ *    wipes all partitions ("Any other partition will be wiped!").
+ *  - Files that are kept (full backup or hekate/Nyx only) are already backed up
+ *    to the RAM disk and the RAM disk stays untouched.
+ *  - The FAT32 partition was already formatted successfully once, so the old
+ *    MBR and filesystem are gone already and the chosen cluster size is known to
+ *    work. The caller must format it again after this, whatever the result.
+ *  - The MBR/GPT and the extra partitions (emuMMC/L4T/Android) are created
+ *    afterwards, so nothing that is written before this call survives anyway.
+ *
+ * Why: A normal format only rewrites the filesystem structures. The card
+ * controller still considers all previously written blocks as used and has to
+ * keep and garbage collect them. Erasing tells it that the whole card is free,
+ * so it no longer has to. Any speed gain depends on the card and can be small.
+ *
+ * The card is erased in AU aligned chunks, so that progress can be shown and
+ * every erase command stays within reasonable time.
+ *
+ * Returns 0 if the whole card was erased. Otherwise 1. Then the card is in an
+ * undefined, partially erased state, which is fine, since it gets formatted
+ * and partitioned right after.
+ */
+#define SD_ERASE_CHUNK_SCT 0x200000 // 1GB. Multiple of all AU sizes up to 64MB.
+
+static int _sd_erase_whole_card(lv_obj_t *lbl_status, lv_obj_t *lbl_progress)
+{
+	char txt_buf[64];
+	u32 total_sct = sd_storage.sec_cnt;
+	u32 curr_sct  = 0;
+
+	lv_label_set_text(lbl_status, "#00DDFF Status:# Erasing SD card...");
+	lv_label_set_text(lbl_progress, "0%");
+	manual_system_maintenance(true);
+
+	while (curr_sct < total_sct)
+	{
+		u32 num_sct = MIN(SD_ERASE_CHUNK_SCT, total_sct - curr_sct);
+
+		if (sd_storage_erase(&sd_storage, curr_sct, num_sct))
+		{
+			lv_label_set_text(lbl_status, "#FFDD00 Note:# SD card erase failed or is unsupported. Skipping...");
+			manual_system_maintenance(true);
+			msleep(2000);
+
+			return 1;
+		}
+
+		curr_sct += num_sct;
+
+		u32 percent = curr_sct / (total_sct / 100); // Avoid 64-bit division.
+		s_printf(txt_buf, "%d%%", MIN(percent, 100));
+		lv_label_set_text(lbl_progress, txt_buf);
+		manual_system_maintenance(true);
+	}
+
+	return 0;
+}
+
 static lv_res_t _sd_create_mbox_start_partitioning()
 {
 	lv_obj_t *dark_bg = lv_obj_create(lv_scr_act(), NULL);
@@ -1719,7 +1784,7 @@ static lv_res_t _sd_create_mbox_start_partitioning()
 	u32 mkfs_error = f_mkfs("sd:", FM_FAT32, cluster_size, buf, SZ_4M);
 
 	if (!mkfs_error)
-		goto mkfs_no_error;
+		goto mkfs_erase;
 
 	// Retry formatting by halving cluster size, until one succeeds.
 	while (cluster_size > 4096)
@@ -1729,6 +1794,21 @@ static lv_res_t _sd_create_mbox_start_partitioning()
 
 		if (!mkfs_error)
 			break;
+	}
+
+mkfs_erase:
+	// Formatting succeeded, so the old filesystem and MBR are gone and the cluster size is known to work.
+	// Erase the whole card (see _sd_erase_whole_card for why this is safe here) and format it again.
+	// The 2nd format is always done, since even a failed erase may have already wiped the 1st one.
+	if (!mkfs_error)
+	{
+		_sd_erase_whole_card(lbl_status, lbl_paths[0]);
+
+		lv_label_set_text(lbl_status, "#00DDFF Status:# Formatting FAT32 partition...");
+		lv_label_set_text(lbl_paths[0], "Please wait...");
+		manual_system_maintenance(true);
+
+		mkfs_error = f_mkfs("sd:", FM_FAT32, cluster_size, buf, SZ_4M);
 	}
 
 	if (mkfs_error)
@@ -1768,7 +1848,6 @@ static lv_res_t _sd_create_mbox_start_partitioning()
 		goto error;
 	}
 
-mkfs_no_error:
 	free(buf);
 
 	// Remount sd card as it was unmounted from formatting it.

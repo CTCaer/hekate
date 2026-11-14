@@ -1789,6 +1789,10 @@ static void _sd_storage_parse_ssr(sdmmc_storage_t *storage)
 	storage->ssr.uhs_au_size = unstuff_bits(raw_ssr1, 392, 4);
 
 	storage->ssr.perf_enhance = unstuff_bits(raw_ssr2, 328, 8);
+
+	storage->ssr.erase_size    = unstuff_bits(raw_ssr1, 408, 16);
+	storage->ssr.erase_timeout = unstuff_bits(raw_ssr1, 402, 6);
+	storage->ssr.erase_offset  = unstuff_bits(raw_ssr1, 400, 2);
 }
 
 int sd_storage_parse_perf_enhance(sdmmc_storage_t *storage, u8 fno, u8 page, u16 offset, u8 *buf)
@@ -1907,6 +1911,139 @@ int sd_storage_get_ssr(sdmmc_storage_t *storage)
 	_sd_storage_parse_ssr(storage);
 
 	return _sdmmc_storage_check_cached_card_status(storage->sdmmc);
+}
+
+/*
+ * SD physical erase (CMD32 + CMD33 + CMD38).
+ *
+ * !WARNING: DESTRUCTIVE! Every sector in the given range is lost and can not be
+ * recovered. After the erase, the card reads the range back as all 0x00 or all
+ * 0xFF (SCR DATA_STAT_AFTER_ERASE). Callers must only use it on areas whose
+ * contents are going to be discarded anyway (e.g. right before re-partitioning
+ * and re-formatting the whole card) and never on live data.
+ *
+ * The point of it is not security (it's not a secure erase) but to help the
+ * card's housekeeping: the card controller gets told that the whole range is unused, so
+ * its flash translation layer can drop the old mappings and pre-erase the
+ * blocks, instead of having to keep and garbage collect stale data that a plain
+ * format leaves behind. That is the same thing that `blkdiscard` on Linux or the
+ * SD Association's formatter do.
+ *
+ * Only SD cards are supported. eMMC uses different erase commands (CMD35/CMD36)
+ * and erase group rules and is rejected here on purpose.
+ *
+ * The busy signaling of CMD38 can last far longer than the 2s busy timeout of
+ * the SDMMC driver, so the command is sent as a normal R1 and the card status is
+ * polled with CMD13 until the card returns to TRAN state. The timeout used is
+ * derived from the SD Status register (ERASE_SIZE/TIMEOUT/OFFSET), with a
+ * fallback of 250ms per AU (same as Linux), doubled for safety margin.
+ *
+ * Returns 0 on success. On any failure the card is re-initialized, so that it
+ * is in a usable state again, and 1 is returned. The contents of the range are
+ * then undefined (partially erased).
+ */
+#define SD_ERASE_MIN_TIMEOUT_MS  1000
+#define SD_ERASE_AU_FALLBACK_MS  250
+#define SD_ERASE_POLL_DELAY_US   1000
+
+static u32 _sd_storage_erase_timeout_ms(sdmmc_storage_t *storage, u32 num_sectors)
+{
+	// AU size in sectors. Fallback to 4MB if unknown.
+	u32 au_sct = sd_storage_get_ssr_au(storage) * 2; // KB to sectors.
+	if (!au_sct)
+		au_sct = 8192;
+
+	u32 au_cnt = (num_sectors + au_sct - 1) / au_sct;
+
+	// Time per AU in ms. Reported by the card, or fallback.
+	u32 au_ms = SD_ERASE_AU_FALLBACK_MS;
+	u32 offset_ms = 0;
+	if (storage->ssr.erase_size && storage->ssr.erase_timeout)
+	{
+		au_ms = (storage->ssr.erase_timeout * 1000) / storage->ssr.erase_size;
+		if (!au_ms)
+			au_ms = 1;
+		offset_ms = storage->ssr.erase_offset * 1000;
+	}
+
+	// Calculate timeout with a 2x safety margin. Saturate instead of overflowing.
+	u32 timeout_ms;
+	if (au_cnt > (0x7FFFFFFF - offset_ms) / au_ms / 2)
+		timeout_ms = 0x7FFFFFFF;
+	else
+		timeout_ms = (au_ms * au_cnt + offset_ms) * 2;
+
+	if (timeout_ms < SD_ERASE_MIN_TIMEOUT_MS)
+		timeout_ms = SD_ERASE_MIN_TIMEOUT_MS;
+
+	return timeout_ms;
+}
+
+int sd_storage_erase(sdmmc_storage_t *storage, u32 sector, u32 num_sectors)
+{
+	u32 resp;
+
+	// Exit if not initialized, not the SD card or empty range.
+	if (!storage->initialized || storage->sdmmc->id != SDMMC_1 || !num_sectors)
+		return 1;
+
+	// Check if out of bounds.
+	if (((u64)sector + num_sectors) > storage->sec_cnt)
+		return 1;
+
+	// Card must support the erase command class. It's mandatory on SD, but check anyway.
+	if (!(storage->csd.cmdclass & CCC_ERASE))
+		return 1;
+
+	// Do not try to erase write protected cards (permanent or temporary WP).
+	if (storage->csd.write_protect)
+		return 1;
+
+	u32 start = sector;
+	u32 end   = sector + num_sectors - 1;
+
+	// If SDSC convert block address to byte address.
+	if (!storage->has_sector_access)
+	{
+		start <<= 9;
+		end   <<= 9;
+	}
+
+	// Set erase range. Card must be and stay in TRAN state.
+	if (_sdmmc_storage_execute_cmd_ex_state(storage, SD_ERASE_WR_BLK_START, start, 0, R1_STATE_TRAN))
+		goto error;
+	if (_sdmmc_storage_execute_cmd_ex_state(storage, SD_ERASE_WR_BLK_END, end, 0, R1_STATE_TRAN))
+		goto error;
+
+	// Issue erase. Busy is handled manually below, since it can take long.
+	if (_sdmmc_storage_execute_cmd_ex_state(storage, MMC_ERASE, MMC_ERASE_ARG, 0, R1_SKIP_STATE_CHECK))
+		goto error;
+
+	// Poll card status until erase is done.
+	u32 timeout = get_tmr_ms() + _sd_storage_erase_timeout_ms(storage, num_sectors);
+	while (true)
+	{
+		if (!_sdmmc_storage_execute_cmd_ex_masked(storage, &resp, MMC_SEND_STATUS, storage->rca << 16, 0, R1_SKIP_STATE_CHECK, 0))
+		{
+			if (R1_CURRENT_STATE(resp) == R1_STATE_TRAN && (resp & R1_READY_FOR_DATA))
+				break;
+		}
+		else
+			goto error; // Status reported an error (e.g. ERASE_PARAM, WP_ERASE_SKIP) or no response.
+
+		if (get_tmr_ms() > timeout)
+			goto error;
+
+		usleep(SD_ERASE_POLL_DELAY_US);
+	}
+
+	return 0;
+
+error:
+	// Bring the card back to a known state. Don't care about the result here.
+	_sdmmc_storage_handle_io_error(storage, true);
+
+	return 1;
 }
 
 static void _sd_storage_parse_cid(sdmmc_storage_t *storage)
