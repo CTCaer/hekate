@@ -941,6 +941,30 @@ static const kip1_patchset_t _fs_patches_2350_exfat[] = {
 	{ NULL, NULL }
 };
 
+static const kip1_patch_t _fs_nogc_2360[] = {
+	{ KPS(KIP_TEXT) | 0x188410, 8, KIP1_PATCH_SRC_NO_CHECK, KIP1_FS_NOGC_PATCH_NOINIT },
+	{ KPS(KIP_TEXT) | 0x1B57BD, 1, KIP1_PATCH_SRC_NO_CHECK, KIP1_FS_NOGC_PATCH_SDMMC3 },
+	{ KPS(KIP_TEXT) | 0x1B57D5, 1, KIP1_PATCH_SRC_NO_CHECK, KIP1_FS_NOGC_PATCH_SDMMC3 },
+	{ 0, 0, NULL, NULL }
+};
+
+static const kip1_patchset_t _fs_patches_2360[] = {
+	{ "nogc",     _fs_nogc_2360 },
+	{ NULL, NULL }
+};
+
+static const kip1_patch_t _fs_nogc_2360_exfat[] = {
+	{ KPS(KIP_TEXT) | 0x193610, 8, KIP1_PATCH_SRC_NO_CHECK, KIP1_FS_NOGC_PATCH_NOINIT },
+	{ KPS(KIP_TEXT) | 0x1C09BD, 1, KIP1_PATCH_SRC_NO_CHECK, KIP1_FS_NOGC_PATCH_SDMMC3 },
+	{ KPS(KIP_TEXT) | 0x1C09D5, 1, KIP1_PATCH_SRC_NO_CHECK, KIP1_FS_NOGC_PATCH_SDMMC3 },
+	{ 0, 0, NULL, NULL }
+};
+
+static const kip1_patchset_t _fs_patches_2360_exfat[] = {
+	{ "nogc",     _fs_nogc_2360_exfat },
+	{ NULL, NULL }
+};
+
 // SHA256 hashes.
 static const kip1_id_t _kip_ids[] =
 {
@@ -1022,4 +1046,6 @@ static const kip1_id_t _kip_ids[] =
 	{ "FS", "\xFD\xAF\x16\x32\x88\xE1\x08\x05", _fs_patches_2300_exfat }, // FS 23.0.0 exFAT
 	{ "FS", "\x01\xED\x6B\x87\x4C\x1F\xEF\x41", _fs_patches_2350 },       // FS 23.5.0
 	{ "FS", "\x7B\x90\x28\x37\xF2\x00\x27\x49", _fs_patches_2350_exfat }, // FS 23.5.0 exFAT
+	{ "FS", "\xF4\x80\x07\x49\xFA\x5F\x11\x88", _fs_patches_2360 },       // FS 23.6.0
+	{ "FS", "\x18\xA5\xC2\x0A\xCA\x04\xAD\x0C", _fs_patches_2360_exfat }, // FS 23.6.0 exFAT
 };
