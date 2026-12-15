@@ -27,6 +27,13 @@
 #include <soc/timer.h>
 #include <soc/t210.h>
 
+#define OFF_DUTY 0
+#define MIN_DUTY 51
+#define MAX_DUTY 102
+#define OFF_TEMP 39
+#define MIN_TEMP 42
+#define MAX_TEMP 52
+
 void fan_set_duty(u32 duty)
 {
 	static bool fan_init = false;
@@ -117,12 +124,24 @@ void fan_get_speed(u32 *duty, u32 *rpm)
 
 void fan_set_from_temp(u32 temp)
 {
-	if (temp >= 52)
-		fan_set_duty(102);
-	else if (temp >= 47)
-		fan_set_duty(76);
-	else if (temp >= 42)
-		fan_set_duty(51);
-	else if (temp <= 39)
-		fan_set_duty(0);
+    u32 fan_duty;
+
+    if (temp >= MAX_TEMP)
+    {
+        fan_set_duty(MAX_DUTY);
+        return;
+    }
+    if (temp <= OFF_TEMP)
+    {
+        fan_set_duty(OFF_DUTY);
+        return;
+    }
+    if (temp < MIN_TEMP)
+    {
+        return;
+    }
+
+    fan_duty = MIN_DUTY + ((temp - MIN_TEMP) * (MAX_DUTY - MIN_DUTY) ) / (MAX_TEMP - MIN_TEMP);
+
+    fan_set_duty(fan_duty);
 }
