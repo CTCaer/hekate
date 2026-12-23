@@ -35,6 +35,23 @@ Custom Graphical Nintendo Switch bootloader, firmware patcher, tools, and many m
 - **Many other tools** like Archive Bit Fixer, Touch Calibration, SD/eMMC Benchmark, AutoRCM enabler and more
 
 
+### SD Card Partition Manager: physical erase
+
+When the SD Card Partition Manager partitions the SD card, it also physically erases the whole card (SD `ERASE`, CMD32/CMD33/CMD38), like `blkdiscard` on Linux or the SD Association's SD Memory Card Formatter.<br />
+This tells the card's controller that all its blocks are free again, so it no longer has to preserve stale data. Any effect on write performance depends on the card and can be small. It is not a secure erase.
+
+**This does not delete anything that partitioning would keep.** Partitioning already wipes the whole SD card (all partitions) except the files that the partition manager backs up to RAM and restores (all files or only the hekate/Nyx files). The erase happens only:
+- After the user has confirmed partitioning.
+- After those files were backed up to the RAM disk.
+- After the FAT32 partition was formatted once successfully. At that point the old MBR and filesystem are already gone. If formatting fails, no erase happens.
+
+After the erase, the FAT32 partition is always formatted again with the same settings, then the backed up files are restored and the partition table is written, exactly as before.
+
+If the card does not support the erase or it fails, the partition manager shows a note and continues normally. The card is then formatted and partitioned as before.
+
+No other tool uses the erase. eMMC partitioning, emuMMC creation and all other operations are unchanged.
+
+
 ## Bootloader folders and files
 
 | Folder/File              | Description                                                           |

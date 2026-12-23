@@ -179,6 +179,9 @@ typedef struct _sd_ssr
 	u8  uhs_au_size;
 	u8  perf_enhance;
 	u32 protected_size;
+	u16 erase_size;    // ERASE_SIZE:    Number of AUs the ERASE_TIMEOUT refers to. 0: Timeout not reported.
+	u8  erase_timeout; // ERASE_TIMEOUT: Seconds needed to erase ERASE_SIZE AUs.   0: Timeout not reported.
+	u8  erase_offset;  // ERASE_OFFSET:  Fixed seconds added to every erase.
 } sd_ssr_t;
 
 typedef struct _sd_ext_reg_t
@@ -280,6 +283,7 @@ u32  sd_storage_get_ssr_au(sdmmc_storage_t *storage);
 void sd_storage_get_ext_regs(sdmmc_storage_t *storage, u8 *buf);
 int  sd_storage_parse_perf_enhance(sdmmc_storage_t *storage, u8 fno, u8 page, u16 offset, u8 *buf);
 bool sd_storage_get_ddr200_support(sdmmc_storage_t *storage);
+int  sd_storage_erase(sdmmc_storage_t *storage, u32 sector, u32 num_sectors);
 
 void sd_storage_get_vendor_info(sdmmc_storage_t *storage, sd_vendor_info_t *info);
 
